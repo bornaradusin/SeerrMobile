@@ -12,8 +12,8 @@ remove from Radarr/Sonarr, as on the web.
  components/ManageSlideOver/index.tsx | 307 +++++++++++++++++++++++++++
  components/MovieDetails/index.tsx    |  65 ++----
  components/RequestCard/index.tsx     | 230 +++++++++++++++++++-
- components/TvDetails/index.tsx       |  60 ++----
- 4 files changed, 575 insertions(+), 87 deletions(-)
+ components/TvDetails/index.tsx       |  53 ++---
+ 4 files changed, 578 insertions(+), 77 deletions(-)
  create mode 100644 components/ManageSlideOver/index.tsx
 
 diff --git a/components/ManageSlideOver/index.tsx b/components/ManageSlideOver/index.tsx
@@ -330,13 +330,13 @@ index 0000000..172056c
 +
 +export default ManageSlideOver;
 diff --git a/components/MovieDetails/index.tsx b/components/MovieDetails/index.tsx
-index 37ec9f9..19db6ba 100644
+index 38721f0..f0a7d24 100644
 --- a/components/MovieDetails/index.tsx
 +++ b/components/MovieDetails/index.tsx
 @@ -14,7 +14,7 @@ import Tag from '@app/components/Common/Tag';
  import Tooltip from '@app/components/Common/Tooltip';
  import ExternalLinkBlock from '@app/components/ExternalLinkBlock';
- // import IssueModal from '@app/components/IssueModal';
+ import IssueModal from '@app/components/IssueModal';
 -// import ManageSlideOver from '@app/components/ManageSlideOver';
 +import ManageSlideOver from '@app/components/ManageSlideOver';
  import ErrorPage from '@app/components/ErrorPage';
@@ -348,8 +348,8 @@ index 37ec9f9..19db6ba 100644
    Cloud,
 -  // Cog,
 +  Cog,
-   // ExclamationTriangle,
-   // EyeSlash,
+   ExclamationTriangle,
+   EyeSlash,
    Film,
 @@ -77,7 +77,7 @@ const MovieDetails = () => {
    const topBarHeight = useTopBarHeight();
@@ -360,10 +360,10 @@ index 37ec9f9..19db6ba 100644
    const minStudios = 3;
    // const [showMoreStudios, setShowMoreStudios] = useState(false);
    const showMoreStudios = false;
-@@ -459,19 +459,14 @@ const MovieDetails = () => {
+@@ -463,19 +463,14 @@ const MovieDetails = () => {
          mediaType="movie"
          tmdbId={data.id}
-       /> */}
+       />
 -      {/* <ManageSlideOver
 +      {/* SeerrMobile: managing it, as on the web (its requests, removing, clearing) */}
 +      <ManageSlideOver
@@ -382,13 +382,13 @@ index 37ec9f9..19db6ba 100644
 +        onClose={() => setShowManager(false)}
 +        revalidate={() => revalidate()}
 +      />
-       {/* <BlocklistModal
+       <BlocklistModal
          tmdbId={data.id}
          type="movie"
-@@ -639,38 +634,18 @@ const MovieDetails = () => {
+@@ -643,38 +638,18 @@ const MovieDetails = () => {
                  </Button>
                </Tooltip>
-             )} */}
+             )}
 -          {/* {hasPermission(Permission.MANAGE_REQUESTS) &&
 -            data.mediaInfo &&
 -            (data.mediaInfo.jellyfinMediaId ||
@@ -721,65 +721,55 @@ index 364afd3..cecffdb 100644
  
  export default RequestCard;
 diff --git a/components/TvDetails/index.tsx b/components/TvDetails/index.tsx
-index 7766266..564184d 100644
+index cce7164..3ec2dc6 100644
 --- a/components/TvDetails/index.tsx
 +++ b/components/TvDetails/index.tsx
-@@ -14,7 +14,7 @@ import Tag from '@app/components/Common/Tag';
+@@ -15,7 +15,7 @@ import Tag from '@app/components/Common/Tag';
  import Tooltip from '@app/components/Common/Tooltip';
  import ExternalLinkBlock from '@app/components/ExternalLinkBlock';
- // import IssueModal from '@app/components/IssueModal';
+ import IssueModal from '@app/components/IssueModal';
 -// import ManageSlideOver from '@app/components/ManageSlideOver';
 +import ManageSlideOver from '@app/components/ManageSlideOver';
  import ErrorPage from '@app/components/ErrorPage';
  import MediaSlider from '@app/components/MediaSlider';
  import PersonCard from '@app/components/PersonCard';
 @@ -34,7 +34,7 @@ import globalMessages from '@app/utils/globalMessages';
+ // import { Disclosure, Transition } from '@headlessui/react';
  import {
-   Film,
    // ArrowRightCircle,
 -  // Cog,
 +  Cog,
-   // ExclamationTriangle,
-   MinusCircle,
-   Play,
-@@ -86,7 +86,7 @@ const TvDetails = () => {
+   ExclamationTriangle,
+   EyeSlash,
+   Film,
+@@ -89,7 +89,7 @@ const TvDetails = () => {
    const topBarFadingEdge = useTopBarFadingEdge();
    const { locale } = useLocale();
    const [showRequestModal, setShowRequestModal] = useState(false);
 -  // const [showManager, setShowManager] = useState(false);
 +  const [showManager, setShowManager] = useState(searchParams.manage === '1');
-   // const [showIssueModal, setShowIssueModal] = useState(false);
+   const [showIssueModal, setShowIssueModal] = useState(false);
    const [isUpdating, setIsUpdating] = useState<boolean>(false);
    const [toggleWatchlist, setToggleWatchlist] = useState<boolean>(true);
-@@ -465,19 +465,14 @@ const TvDetails = () => {
-         }}
-         onCancel={() => setShowRequestModal(false)}
+@@ -520,6 +520,14 @@ const TvDetails = () => {
+         mediaType="tv"
+         tmdbId={data.id}
        />
--      {/* <ManageSlideOver
 +      {/* SeerrMobile: managing it, as on the web (its requests, removing, clearing) */}
 +      <ManageSlideOver
-         data={data}
-         mediaType="tv"
--        onClose={() => {
--          setShowManager(false);
--          router.replace({
--            pathname: router.pathname,
--            query: { tvId: router.query.tvId },
--          });
--        }}
--        revalidate={() => revalidate()}
-         show={showManager}
--      /> */}
++        data={data}
++        mediaType="tv"
++        show={showManager}
 +        onClose={() => setShowManager(false)}
 +        revalidate={() => revalidate()}
 +      />
-       <View className="mt-4 flex flex-col items-center px-4 pt-2 xl:flex-row xl:items-end">
-         <View className="overflow-hidden rounded shadow md:rounded-lg md:shadow-2xl xl:mr-4">
-           <CachedImage
-@@ -632,33 +627,18 @@ const TvDetails = () => {
+       <RequestModal
+         tmdbId={data.id}
+         show={showRequestModal}
+@@ -696,33 +704,18 @@ const TvDetails = () => {
                  </Button>
                </Tooltip>
-             )} */}
+             )}
 -          {/* {hasPermission(Permission.MANAGE_REQUESTS) && data.mediaInfo && (
 -            <Tooltip content={intl.formatMessage(messages.manageseries)}>
 -              <Button

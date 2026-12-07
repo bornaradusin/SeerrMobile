@@ -18,7 +18,7 @@ or the release page.
  create mode 100644 utils/updater.ts
 
 diff --git a/app/_layout.tsx b/app/_layout.tsx
-index 2613603..8d6058d 100644
+index 5d3edee..f579957 100644
 --- a/app/_layout.tsx
 +++ b/app/_layout.tsx
 @@ -1,4 +1,6 @@
@@ -28,7 +28,7 @@ index 2613603..8d6058d 100644
  import UserDropdown from '@app/components/Layout/UserDropdown';
  import SearchInput from '@app/components/SearchInput';
  import ToastContainer from '@app/components/ToastContainer';
-@@ -157,6 +159,8 @@ function RootLayout() {
+@@ -171,6 +173,8 @@ function RootLayout() {
    useEffect(() => {
      if (loaded) {
        SplashScreen.hide();
@@ -37,7 +37,7 @@ index 2613603..8d6058d 100644
      }
    }, [loaded]);
  
-@@ -210,6 +214,8 @@ function RootLayout() {
+@@ -224,6 +228,8 @@ function RootLayout() {
          </TVFocusGuideView>
        )}
        {user && <BottomNavigation />}
@@ -47,7 +47,7 @@ index 2613603..8d6058d 100644
    );
  
 diff --git a/components/Layout/UserDropdown/index.tsx b/components/Layout/UserDropdown/index.tsx
-index d7be737..811b7ea 100644
+index bc6c152..44f136e 100644
 --- a/components/Layout/UserDropdown/index.tsx
 +++ b/components/Layout/UserDropdown/index.tsx
 @@ -3,7 +3,11 @@ import ThemedText from '@app/components/Common/ThemedText';
