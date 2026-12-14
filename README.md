@@ -13,6 +13,11 @@ app ID), and updates itself.
 - **Manage a movie or series** (the gear on its page, for admins), as Seerr's web app does: its
   requests (delete them), **remove it from Radarr or Sonarr** with its files, **mark it
   available**, and **clear its data**.
+- **Delete a season or an episode** (admins): open a season on a series' page to delete its files
+  in Sonarr, or one episode's file. They're unmonitored too, so Sonarr doesn't want them or
+  download them again. The app talks to Sonarr itself (Seerr can only remove a whole series), so
+  the phone has to reach it: set Sonarr's **External URL** in Seerr (Settings → Services) if
+  Seerr reaches it by an address the phone can't, like `localhost` or a Docker name.
 - **Request actions** on the requests list: approve, decline, edit, retry, **delete**, **cancel**
   your own pending request, and remove from Radarr/Sonarr.
 - **Updates from inside the app**: about once a day, and from the menu (Check for updates), it looks

@@ -1,0 +1,446 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bornaradusin <43745159+bornaradusin@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:02:35 +0000
+Subject: [PATCH] Delete seasons and episodes in Sonarr
+
+Admins get, in each season of a series' page, a button that deletes the
+season's files in Sonarr, and one on each episode that has a file.
+Seerr can only remove a whole series, so the app talks to Sonarr
+itself, with the address and API key from Seerr's Sonarr settings (the
+external URL first, then the address Seerr uses). Deleted episodes and
+the season are unmonitored, so Sonarr doesn't want them any more.
+---
+ components/TvDetails/Season/index.tsx | 201 +++++++++++++++++++++++++-
+ components/TvDetails/index.tsx        |   3 +
+ utils/sonarr.ts                       | 163 +++++++++++++++++++++
+ 3 files changed, 366 insertions(+), 1 deletion(-)
+ create mode 100644 utils/sonarr.ts
+
+diff --git a/components/TvDetails/Season/index.tsx b/components/TvDetails/Season/index.tsx
+index 71392de..d8a6b64 100644
+--- a/components/TvDetails/Season/index.tsx
++++ b/components/TvDetails/Season/index.tsx
+@@ -1,10 +1,27 @@
+ import AirDateBadge from '@app/components/AirDateBadge';
+ import CachedImage from '@app/components/Common/CachedImage';
+ import LoadingSpinner from '@app/components/Common/LoadingSpinner';
++import ConfirmButton from '@app/components/Common/ConfirmButton';
+ import ThemedText from '@app/components/Common/ThemedText';
+ import useServerUrl from '@app/hooks/useServerUrl';
++import useToasts from '@app/hooks/useToasts';
++import { Permission, useUser } from '@app/hooks/useUser';
+ import getSeerrMessages from '@app/utils/getSeerrMessages';
++import globalMessages from '@app/utils/globalMessages';
++import {
++  connect,
++  deleteEpisodes,
++  deleteSeason,
++  findSeries,
++  getSeasonEpisodes,
++  SonarrError,
++  type SonarrEpisode,
++} from '@app/utils/sonarr';
++import type Media from '@server/entity/Media';
++import type { SonarrSettings } from '@server/lib/settings';
+ import type { SeasonWithEpisodes } from '@server/models/Tv';
++import type { AxiosInstance } from 'axios';
++import { useState } from 'react';
+ import { useIntl } from 'react-intl';
+ import { Platform, View } from 'react-native';
+ import useSWR from 'swr';
+@@ -14,15 +31,181 @@ const messages = getSeerrMessages('components.TvDetails.Season');
+ type SeasonProps = {
+   seasonNumber: number;
+   tvId: number;
++  // SeerrMobile: for deleting the season's and episodes' files in Sonarr
++  media?: Media;
++  tvdbId?: number;
++  onDeleted?: () => void;
+ };
+ 
+-const Season = ({ seasonNumber, tvId }: SeasonProps) => {
++// SeerrMobile: the season in each Sonarr server that has the series
++interface SonarrSeason {
++  server: SonarrSettings;
++  client: AxiosInstance;
++  seriesId: number;
++  episodes: SonarrEpisode[];
++}
++
++const Season = ({
++  seasonNumber,
++  tvId,
++  media,
++  tvdbId,
++  onDeleted,
++}: SeasonProps) => {
+   const intl = useIntl();
+   const serverUrl = useServerUrl();
+   const { data, error } = useSWR<SeasonWithEpisodes>(
+     `${serverUrl}/api/v1/tv/${tvId}/season/${seasonNumber}`
+   );
+ 
++  // SeerrMobile: deleting files in Sonarr, for admins
++  const { hasPermission } = useUser();
++  const { addToast } = useToasts();
++  const [busy, setBusy] = useState(false);
++  const isAdmin = hasPermission(Permission.ADMIN);
++  const { data: sonarrServers } = useSWR<SonarrSettings[]>(
++    isAdmin && media ? `${serverUrl}/api/v1/settings/sonarr` : null
++  );
++  const {
++    data: sonarr,
++    error: sonarrError,
++    mutate: reloadSonarr,
++  } = useSWR<SonarrSeason[]>(
++    sonarrServers && media
++      ? `sonarr-season-${tvId}-${seasonNumber}-${media.serviceId}-${media.serviceId4k}`
++      : null,
++    async () => {
++      const found: SonarrSeason[] = [];
++      let failure: unknown;
++      for (const is4k of [false, true]) {
++        const serviceId = is4k ? media?.serviceId4k : media?.serviceId;
++        // Not added through Seerr: Sonarr's default server, found by the TVDB ID
++        const server =
++          sonarrServers?.find((s) => s.id === serviceId) ??
++          (serviceId == null
++            ? sonarrServers?.find((s) => s.isDefault && s.is4k === is4k)
++            : undefined);
++        if (!server || found.some((f) => f.server.id === server.id)) continue;
++        try {
++          const client = await connect(server);
++          const series = await findSeries(
++            client,
++            is4k ? media?.externalServiceId4k : media?.externalServiceId,
++            tvdbId
++          );
++          if (!series) continue;
++          found.push({
++            server,
++            client,
++            seriesId: series.id,
++            episodes: await getSeasonEpisodes(client, series.id, seasonNumber),
++          });
++        } catch (e) {
++          if (!failure) failure = e;
++        }
++      }
++      // One server not answering only matters when no other one has the series
++      if (found.length === 0 && failure) throw failure;
++      return found;
++    },
++    { revalidateOnFocus: false, shouldRetryOnError: false }
++  );
++
++  const runDelete = async (
++    action: (s: SonarrSeason) => Promise<void>,
++    done: string
++  ) => {
++    if (!sonarr) return;
++    setBusy(true);
++    try {
++      for (const s of sonarr) await action(s);
++      addToast(done, { appearance: 'success', autoDismiss: true });
++    } catch (e) {
++      addToast(
++        e instanceof SonarrError
++          ? e.message
++          : `Sonarr couldn't delete it: ${(e as Error).message}`,
++        { appearance: 'error', autoDismiss: true }
++      );
++    } finally {
++      setBusy(false);
++      reloadSonarr();
++      onDeleted?.();
++    }
++  };
++
++  const seasonName =
++    seasonNumber === 0
++      ? intl.formatMessage(globalMessages.specials)
++      : `Season ${seasonNumber}`;
++  const hasFiles = sonarr?.some((s) => s.episodes.some((e) => e.hasFile));
++  const wanted = sonarr?.some((s) => s.episodes.some((e) => e.monitored));
++
++  const deleteWholeSeason = () =>
++    runDelete(
++      (s) => deleteSeason(s.client, s.seriesId, seasonNumber),
++      `${seasonName} deleted and unmonitored in Sonarr`
++    );
++
++  const episodeHasFile = (episodeNumber: number) =>
++    sonarr?.some((s) =>
++      s.episodes.some((e) => e.episodeNumber === episodeNumber && e.hasFile)
++    ) ?? false;
++
++  const deleteEpisode = (episodeNumber: number) =>
++    runDelete(
++      (s) =>
++        deleteEpisodes(
++          s.client,
++          s.episodes.filter((e) => e.episodeNumber === episodeNumber)
++        ),
++      `Episode ${episodeNumber} deleted and unmonitored in Sonarr`
++    );
++
++  const sonarrPanel = isAdmin && media && (
++    <View className="mt-2 border-b border-gray-700 pb-3">
++      {sonarrError ? (
++        <ThemedText className="text-xs text-gray-400">
++          {sonarrError instanceof SonarrError
++            ? sonarrError.message
++            : `Couldn't reach Sonarr: ${(sonarrError as Error).message}`}
++        </ThemedText>
++      ) : !sonarr ? (
++        sonarrServers ? (
++          <LoadingSpinner size={20} />
++        ) : null
++      ) : sonarr.length === 0 ? (
++        <ThemedText className="text-xs text-gray-400">
++          This series isn't in Sonarr.
++        </ThemedText>
++      ) : busy ? (
++        <LoadingSpinner size={20} />
++      ) : hasFiles || wanted ? (
++        <>
++          <ConfirmButton
++            onClick={deleteWholeSeason}
++            confirmText={intl.formatMessage(globalMessages.areyousure)}
++            className="w-full"
++          >
++            <ThemedText className="text-white">
++              {hasFiles
++                ? `Delete ${seasonName.toLowerCase()} files`
++                : `Unmonitor ${seasonName.toLowerCase()}`}
++            </ThemedText>
++          </ConfirmButton>
++          <ThemedText className="mt-1 text-xs text-gray-400">
++            Deletes its files and unmonitors it in Sonarr, so it isn't wanted
++            or downloaded again.
++          </ThemedText>
++        </>
++      ) : (
++        <ThemedText className="text-xs text-gray-400">
++          No files, and not wanted in Sonarr.
++        </ThemedText>
++      )}
++    </View>
++  );
++
+   if (!data && !error) {
+     return (
+       <View className="mt-2">
+@@ -39,6 +222,7 @@ const Season = ({ seasonNumber, tvId }: SeasonProps) => {
+ 
+   return (
+     <View className="flex flex-col justify-center">
++      {sonarrPanel}
+       {data.episodes.length === 0 ? (
+         <ThemedText>{intl.formatMessage(messages.noepisodes)}</ThemedText>
+       ) : (
+@@ -63,6 +247,21 @@ const Season = ({ seasonNumber, tvId }: SeasonProps) => {
+                   {episode.overview && (
+                     <ThemedText>{episode.overview}</ThemedText>
+                   )}
++                  {/* SeerrMobile: deleting the episode's file in Sonarr */}
++                  {isAdmin && !busy && episodeHasFile(episode.episodeNumber) && (
++                    <View className="mt-2 flex flex-row">
++                      <ConfirmButton
++                        onClick={() => deleteEpisode(episode.episodeNumber)}
++                        confirmText={intl.formatMessage(
++                          globalMessages.areyousure
++                        )}
++                      >
++                        <ThemedText className="text-white">
++                          Delete episode file
++                        </ThemedText>
++                      </ConfirmButton>
++                    </View>
++                  )}
+                 </View>
+                 {episode.stillPath && !Platform.isTV && (
+                   <View className="relative aspect-video overflow-hidden rounded-lg xl:h-32">
+diff --git a/components/TvDetails/index.tsx b/components/TvDetails/index.tsx
+index 3ec2dc6..6a6e9a8 100644
+--- a/components/TvDetails/index.tsx
++++ b/components/TvDetails/index.tsx
+@@ -1097,6 +1097,9 @@ const TvDetails = () => {
+                               <Season
+                                 tvId={data.id}
+                                 seasonNumber={season.seasonNumber}
++                                media={data.mediaInfo}
++                                tvdbId={data.externalIds?.tvdbId}
++                                onDeleted={() => revalidate()}
+                               />
+                             </View>
+                           </DisclosurePanel>
+diff --git a/utils/sonarr.ts b/utils/sonarr.ts
+new file mode 100644
+index 0000000..89b4190
+--- /dev/null
++++ b/utils/sonarr.ts
+@@ -0,0 +1,163 @@
++// SeerrMobile: deleting a season's or an episode's files straight in Sonarr, which Seerr itself
++// can't do (it only removes a whole series). The server's address and API key come from Seerr's
++// Sonarr settings, which only admins can read. Deleted episodes are unmonitored too, so Sonarr
++// doesn't list them as wanted and download them again.
++import type { SonarrSettings } from '@server/lib/settings';
++import axios, { type AxiosInstance } from 'axios';
++
++export interface SonarrEpisode {
++  id: number;
++  seriesId: number;
++  seasonNumber: number;
++  episodeNumber: number;
++  hasFile: boolean;
++  monitored: boolean;
++  episodeFileId?: number;
++}
++
++interface SonarrSeriesSeason {
++  seasonNumber: number;
++  monitored: boolean;
++}
++
++interface SonarrSeriesResource {
++  id: number;
++  tvdbId: number;
++  seasons: SonarrSeriesSeason[];
++}
++
++// The addresses to try for a server: its external URL (what the phone can usually reach), then the
++// address Seerr itself uses
++const addresses = (server: SonarrSettings): string[] => {
++  const list: string[] = [];
++  if (server.externalUrl) list.push(server.externalUrl.replace(/\/+$/, ''));
++  list.push(
++    `${server.useSsl ? 'https' : 'http'}://${server.hostname}:${server.port}${
++      server.baseUrl ?? ''
++    }`.replace(/\/+$/, '')
++  );
++  return [...new Set(list)];
++};
++
++// The address that worked last time, for each server
++const working = new Map<number, string>();
++
++export class SonarrError extends Error {}
++
++// A client for the server: the first address that answers with this API key
++export const connect = async (
++  server: SonarrSettings
++): Promise<AxiosInstance> => {
++  const known = working.get(server.id);
++  const tried = known
++    ? [known, ...addresses(server).filter((a) => a !== known)]
++    : addresses(server);
++  for (const base of tried) {
++    // Its own instance: none of Seerr's cookies or CSRF token go to Sonarr
++    const client = axios.create({
++      baseURL: `${base}/api/v3`,
++      headers: { 'X-Api-Key': server.apiKey },
++      timeout: 8000,
++      withCredentials: false,
++    });
++    try {
++      await client.get('/system/status');
++      working.set(server.id, base);
++      return client;
++    } catch (e) {
++      if (axios.isAxiosError(e) && e.response?.status === 401) {
++        throw new SonarrError(`${server.name}: Sonarr refused the API key`);
++      }
++    }
++  }
++  throw new SonarrError(
++    `Can't reach ${server.name} from this phone (tried ${tried.join(', ')}). ` +
++      'Set its External URL in Seerr → Settings → Services.'
++  );
++};
++
++// The series in Sonarr: by the ID Seerr stored when it added it, else by its TVDB ID
++export const findSeries = async (
++  client: AxiosInstance,
++  seriesId: number | null | undefined,
++  tvdbId: number | undefined
++): Promise<SonarrSeriesResource | undefined> => {
++  if (seriesId) {
++    try {
++      return (await client.get<SonarrSeriesResource>(`/series/${seriesId}`))
++        .data;
++    } catch (e) {
++      if (!axios.isAxiosError(e) || e.response?.status !== 404) throw e;
++    }
++  }
++  if (!tvdbId) return undefined;
++  const found = (
++    await client.get<SonarrSeriesResource[]>('/series', { params: { tvdbId } })
++  ).data;
++  return found.find((s) => s.tvdbId === tvdbId);
++};
++
++export const getSeasonEpisodes = async (
++  client: AxiosInstance,
++  seriesId: number,
++  seasonNumber: number
++): Promise<SonarrEpisode[]> =>
++  (
++    await client.get<SonarrEpisode[]>('/episode', {
++      params: { seriesId, seasonNumber },
++    })
++  ).data.filter((e) => e.seasonNumber === seasonNumber);
++
++// Deletes the episodes' files (a file holding several episodes once) and unmonitors them
++export const deleteEpisodes = async (
++  client: AxiosInstance,
++  episodes: SonarrEpisode[]
++): Promise<void> => {
++  const fileIds = [
++    ...new Set(
++      episodes
++        .filter((e) => e.hasFile && e.episodeFileId)
++        .map((e) => e.episodeFileId as number)
++    ),
++  ];
++  for (const fileId of fileIds) {
++    try {
++      await client.delete(`/episodefile/${fileId}`);
++    } catch (e) {
++      // Already gone
++      if (!axios.isAxiosError(e) || e.response?.status !== 404) throw e;
++    }
++  }
++  if (episodes.length > 0) {
++    await client.put('/episode/monitor', {
++      episodeIds: episodes.map((e) => e.id),
++      monitored: false,
++    });
++  }
++};
++
++// The whole season: its files, its episodes unmonitored, and the season itself unmonitored so
++// episodes added to it later aren't wanted either
++export const deleteSeason = async (
++  client: AxiosInstance,
++  seriesId: number,
++  seasonNumber: number
++): Promise<void> => {
++  await deleteEpisodes(
++    client,
++    await getSeasonEpisodes(client, seriesId, seasonNumber)
++  );
++  const current = (
++    await client.get<SonarrSeriesResource>(`/series/${seriesId}`)
++  ).data;
++  if (
++    current.seasons.some((s) => s.seasonNumber === seasonNumber && s.monitored)
++  ) {
++    await client.put(`/series/${seriesId}`, {
++      ...current,
++      seasons: current.seasons.map((s) =>
++        s.seasonNumber === seasonNumber ? { ...s, monitored: false } : s
++      ),
++    });
++  }
++};
