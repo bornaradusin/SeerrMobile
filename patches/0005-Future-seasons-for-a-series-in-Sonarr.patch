@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bornaradusin <43745159+bornaradusin@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 17:01:06 +0000
+Subject: [PATCH] Future seasons for a series in Sonarr
+
+The Manage panel of a series gets, for admins, a Future seasons switch:
+Sonarr's monitor new seasons for that series (Sonarr 4), which Seerr
+only sets from its Sonarr settings when it adds a series. On, Sonarr
+monitors seasons added later, so they download when they air.
+---
+ components/ManageSlideOver/index.tsx | 113 +++++++++++++++++++++++++++
+ utils/sonarr.ts                      |  22 +++++-
+ 2 files changed, 134 insertions(+), 1 deletion(-)
+
+diff --git a/components/ManageSlideOver/index.tsx b/components/ManageSlideOver/index.tsx
+index 172056c..93c6258 100644
+--- a/components/ManageSlideOver/index.tsx
++++ b/components/ManageSlideOver/index.tsx
+@@ -13,6 +13,13 @@ import useToasts from '@app/hooks/useToasts';
+ import { Permission, useUser } from '@app/hooks/useUser';
+ import getSeerrMessages from '@app/utils/getSeerrMessages';
+ import globalMessages from '@app/utils/globalMessages';
++import {
++  connect,
++  findSeries,
++  setFutureSeasons,
++  SonarrError,
++  type SonarrSeriesResource,
++} from '@app/utils/sonarr';
+ import { MediaRequestStatus, MediaStatus } from '@server/constants/media';
+ import { MediaServerType } from '@server/constants/server';
+ import type { RadarrSettings, SonarrSettings } from '@server/lib/settings';
+@@ -81,6 +88,110 @@ const ManageSlideOver = ({
+     );
+   };
+ 
++  // SeerrMobile: the series in Sonarr, for its Future seasons switch (Sonarr's "monitor new
++  // seasons", which Seerr only sets from its Sonarr settings when it adds a series)
++  const {
++    data: sonarrSeries,
++    error: sonarrSeriesError,
++    mutate: reloadSonarrSeries,
++  } = useSWR(
++    show && isAdmin && mediaType === 'tv' && media && sonarrData
++      ? `sonarr-series-${media.id}-${media.serviceId}`
++      : null,
++    async () => {
++      const server =
++        sonarrData?.find((s) => s.id === media?.serviceId) ??
++        sonarrData?.find((s) => s.isDefault && !s.is4k);
++      if (!server) return null;
++      const client = await connect(server);
++      const series = await findSeries(
++        client,
++        media?.externalServiceId,
++        (data as TvDetails).externalIds?.tvdbId
++      );
++      return series
++        ? { client, series: series as SonarrSeriesResource }
++        : null;
++    },
++    { revalidateOnFocus: false, shouldRetryOnError: false }
++  );
++
++  const futureSeasons = (on: boolean) =>
++    run(async () => {
++      if (!sonarrSeries) return;
++      const done = await setFutureSeasons(
++        sonarrSeries.client,
++        sonarrSeries.series.id,
++        on
++      );
++      addToast(
++        done
++          ? on
++            ? 'Sonarr will get future seasons of this series'
++            : "Sonarr won't get future seasons of this series"
++          : 'This Sonarr has no future seasons setting (Sonarr 4 has it)',
++        { appearance: done ? 'success' : 'error', autoDismiss: true }
++      );
++      reloadSonarrSeries();
++    }, "Sonarr couldn't change it");
++
++  const futureSeasonsPanel = () =>
++    mediaType === 'tv' && isAdmin && media && (
++    <>
++      <Heading>Future seasons</Heading>
++      {sonarrSeriesError ? (
++        <ThemedText className="text-xs text-gray-400">
++          {sonarrSeriesError instanceof SonarrError
++            ? sonarrSeriesError.message
++            : `Couldn't reach Sonarr: ${(sonarrSeriesError as Error).message}`}
++        </ThemedText>
++      ) : sonarrSeries === undefined ? (
++        <ThemedText className="text-xs text-gray-400">Asking Sonarr…</ThemedText>
++      ) : sonarrSeries === null ? (
++        <ThemedText className="text-xs text-gray-400">
++          This series isn't in Sonarr yet.
++        </ThemedText>
++      ) : sonarrSeries.series.monitorNewItems === undefined ? (
++        <ThemedText className="text-xs text-gray-400">
++          This Sonarr has no future seasons setting (Sonarr 4 has it).
++        </ThemedText>
++      ) : (
++        <>
++          <View className="flex flex-row gap-2">
++            <Button
++              buttonType={
++                sonarrSeries.series.monitorNewItems === 'all'
++                  ? 'success'
++                  : 'ghost'
++              }
++              className="flex-1"
++              onClick={() => futureSeasons(true)}
++              disabled={busy || sonarrSeries.series.monitorNewItems === 'all'}
++            >
++              On
++            </Button>
++            <Button
++              buttonType={
++                sonarrSeries.series.monitorNewItems === 'all'
++                  ? 'ghost'
++                  : 'danger'
++              }
++              className="flex-1"
++              onClick={() => futureSeasons(false)}
++              disabled={busy || sonarrSeries.series.monitorNewItems !== 'all'}
++            >
++              Off
++            </Button>
++          </View>
++          <ThemedText className="mt-1 text-xs text-gray-400">
++            On: Sonarr monitors seasons added to the series later, so they
++            download when they air. Off: only the seasons already chosen.
++          </ThemedText>
++        </>
++      )}
++    </>
++  );
++
+   const requests =
+     media?.requests?.filter(
+       (request) => request.status !== MediaRequestStatus.DECLINED
+@@ -237,6 +348,8 @@ const ManageSlideOver = ({
+         ))
+       )}
+ 
++      {futureSeasonsPanel()}
++
+       {isAdmin && media && (
+         <>
+           <Heading>{intl.formatMessage(messages.manageModalMedia)}</Heading>
+diff --git a/utils/sonarr.ts b/utils/sonarr.ts
+index 89b4190..df28989 100644
+--- a/utils/sonarr.ts
++++ b/utils/sonarr.ts
+@@ -20,10 +20,12 @@ interface SonarrSeriesSeason {
+   monitored: boolean;
+ }
+ 
+-interface SonarrSeriesResource {
++export interface SonarrSeriesResource {
+   id: number;
+   tvdbId: number;
+   seasons: SonarrSeriesSeason[];
++  // Sonarr 4: 'all' monitors seasons added later; Sonarr 3 doesn't have it
++  monitorNewItems?: 'all' | 'none';
+ }
+ 
+ // The addresses to try for a server: its external URL (what the phone can usually reach), then the
+@@ -136,6 +138,24 @@ export const deleteEpisodes = async (
+   }
+ };
+ 
++// Future seasons: whether Sonarr monitors (and so downloads) seasons added to the series later.
++// Sonarr 3 has no such setting: false then.
++export const setFutureSeasons = async (
++  client: AxiosInstance,
++  seriesId: number,
++  on: boolean
++): Promise<boolean> => {
++  const current = (
++    await client.get<SonarrSeriesResource>(`/series/${seriesId}`)
++  ).data;
++  if (current.monitorNewItems === undefined) return false;
++  await client.put(`/series/${seriesId}`, {
++    ...current,
++    monitorNewItems: on ? 'all' : 'none',
++  });
++  return true;
++};
++
+ // The whole season: its files, its episodes unmonitored, and the season itself unmonitored so
+ // episodes added to it later aren't wanted either
+ export const deleteSeason = async (

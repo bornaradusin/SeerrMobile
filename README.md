@@ -18,6 +18,9 @@ app ID), and updates itself.
   download them again. The app talks to Sonarr itself (Seerr can only remove a whole series), so
   the phone has to reach it: set Sonarr's **External URL** in Seerr (Settings → Services) if
   Seerr reaches it by an address the phone can't, like `localhost` or a Docker name.
+- **Future seasons** (admins): a switch in a series' Manage panel (the gear) for whether Sonarr
+  also gets the seasons added to it later, as they air (Sonarr 4's "monitor new seasons" for the
+  series). Seerr only sets this from its Sonarr settings when it first adds a series.
 - **Request actions** on the requests list: approve, decline, edit, retry, **delete**, **cancel**
   your own pending request, and remove from Radarr/Sonarr.
 - **Updates from inside the app**: about once a day, and from the menu (Check for updates), it looks
