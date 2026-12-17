@@ -151,9 +151,10 @@ jobs:
           path: SeerrMobile-*.ipa
 
   release:
-    # Released once the APK is built; the IPA goes with it when its build worked too
+    # Released only when both the APK and the IPA were built: otherwise nothing is released, and the
+    # next run builds this version again
     needs: [plan, android, ios]
-    if: always() && needs.plan.outputs.build == 'true' && needs.android.result == 'success'
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -167,7 +168,6 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-          IOS_RESULT: ${{ needs.ios.result }}
         run: |
           cd apps
           sha256sum SeerrMobile-* | tee SHA256SUMS.txt
@@ -179,10 +179,6 @@ jobs:
             done
             echo
             echo "Android: SeerrMobile-$VERSION.apk. iPhone and iPad: SeerrMobile-$VERSION.ipa, installed with AltStore, SideStore or Sideloadly."
-            if [ "$IOS_RESULT" != "success" ]; then
-              echo
-              echo "The iPhone build didn't work this time, so there's no .ipa in this release."
-            fi
           } > ../notes.md
           if gh release view "v$VERSION" > /dev/null 2>&1; then
             gh release upload "v$VERSION" SeerrMobile-* SHA256SUMS.txt --clobber
