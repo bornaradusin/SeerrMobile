@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bornaradusin <43745159+bornaradusin@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 20:50:26 +0000
+Subject: [PATCH] Staying signed in
+
+Seerr's session lasts 30 days from sign-in, so the app showed the sign-in screen once a month, and also whenever the server couldn't be reached as it started (no user and no server settings). The way the user signed in (email and password, Jellyfin or Emby user and password, or Plex's token) is now kept in the phone's secure storage (Keychain, Keystore) and used again, without a word, when Seerr says the session is gone; a request turned down for that is sent again afterwards. A 403 for a permission the user lacks is told apart by asking /auth/me first. Only Sign Out forgets it, and a password Seerr turns down. The last user and the server's public settings are kept, so the app opens signed in while the server can't be reached. Jellyfin Quick Connect leaves nothing to sign in again with.
+---
+ app/_layout.tsx                               |  33 ++-
+ components/Layout/UserDropdown/index.tsx      |   5 +-
+ components/Login/JellyfinLogin.tsx            |   7 +
+ components/Login/LocalLogin.tsx               |   7 +
+ components/Login/index.tsx                    |   5 +
+ .../UserProfile/ProfileHeader/index.tsx       |   3 +
+ hooks/useUser.ts                              |  21 +-
+ utils/session.ts                              | 241 ++++++++++++++++++
+ 8 files changed, 310 insertions(+), 12 deletions(-)
+ create mode 100644 utils/session.ts
+
+diff --git a/app/_layout.tsx b/app/_layout.tsx
+index f579957..dbc9ee4 100644
+--- a/app/_layout.tsx
++++ b/app/_layout.tsx
+@@ -1,9 +1,8 @@
+ import BottomNavigation from '@app/components/Layout/BottomNavigation';
+-import UpdateDialog from '@app/components/UpdateDialog';
+-import { checkNowAndThen } from '@app/utils/updater';
+ import UserDropdown from '@app/components/Layout/UserDropdown';
+ import SearchInput from '@app/components/SearchInput';
+ import ToastContainer from '@app/components/ToastContainer';
++import UpdateDialog from '@app/components/UpdateDialog';
+ import { LanguageContext } from '@app/context/LanguageContext';
+ import {
+   TOP_BAR_HEIGHT,
+@@ -18,6 +17,12 @@ import { setSettings } from '@app/store/serverSettingsSlice';
+ import '@app/utils/interceptCsrfToken';
+ import { loadDisplayNamesLocaleData } from '@app/utils/polyfillIntl';
+ import { getServerSettings } from '@app/utils/serverSettings';
++import {
++  installSessionInterceptor,
++  keepSettings,
++  loadLastSession,
++} from '@app/utils/session';
++import { checkNowAndThen } from '@app/utils/updater';
+ import AsyncStorage from '@react-native-async-storage/async-storage';
+ import enMessages from '@seerr/src/i18n/locale/en.json';
+ import '@seerr/src/styles/globals.css';
+@@ -52,6 +57,8 @@ import { mutate, SWRConfig } from 'swr';
+ type MessagesType = Record<string, string>;
+ 
+ axios.defaults.withCredentials = true;
++// SeerrMobile: signs in again by itself when Seerr's session runs out
++installSessionInterceptor(() => store.getState().appSettings.serverUrl);
+ 
+ cssInterop(Link, { className: 'style' });
+ cssInterop(Image, { className: 'style' });
+@@ -159,6 +166,7 @@ function RootLayout() {
+             JSON.stringify(settings.currentSettings)
+           ) {
+             store.dispatch(setSettings(serverSettings));
++            keepSettings(serverUrl, serverSettings);
+           }
+           setLoaded(true);
+         })
+@@ -260,12 +268,21 @@ function RootLayoutWithIntl() {
+   const [asyncStorageLoaded, setAsyncStorageLoaded] = useState(false);
+ 
+   useEffect(() => {
+-    Promise.all([AsyncStorage.getItem('server-url')]).then(([serverUrl]) => {
+-      if (serverUrl) {
+-        dispatch(setServerUrl(serverUrl));
+-      }
+-      setAsyncStorageLoaded(true);
+-    });
++    AsyncStorage.getItem('server-url')
++      .then(
++        async (serverUrl) =>
++          [serverUrl, await loadLastSession(serverUrl)] as const
++      )
++      .then(([serverUrl, lastSettings]) => {
++        if (serverUrl) {
++          dispatch(setServerUrl(serverUrl));
++          // SeerrMobile: the server's settings from last time, until it answers
++          if (lastSettings) {
++            dispatch(setSettings(lastSettings));
++          }
++        }
++        setAsyncStorageLoaded(true);
++      });
+   }, [dispatch]);
+ 
+   useEffect(() => {
+diff --git a/components/Layout/UserDropdown/index.tsx b/components/Layout/UserDropdown/index.tsx
+index 44f136e..6e1ecfa 100644
+--- a/components/Layout/UserDropdown/index.tsx
++++ b/components/Layout/UserDropdown/index.tsx
+@@ -3,6 +3,8 @@ import ThemedText from '@app/components/Common/ThemedText';
+ import useServerUrl from '@app/hooks/useServerUrl';
+ import { useUser } from '@app/hooks/useUser';
+ import getSeerrMessages from '@app/utils/getSeerrMessages';
++import { forgetLogin } from '@app/utils/session';
++import { checkForUpdate, updatable } from '@app/utils/updater';
+ import {
+   ArrowDownTray,
+   ArrowRightOnRectangle,
+@@ -23,7 +25,6 @@ import {
+   type ViewInstance,
+ } from 'react-native';
+ import { mutate } from 'swr';
+-import { checkForUpdate, updatable } from '@app/utils/updater';
+ 
+ const messages = getSeerrMessages('components.Layout.UserDropdown');
+ 
+@@ -38,6 +39,8 @@ const UserDropdown = ({ blurTarget }: UserDropdownProps) => {
+   const [isOpen, setIsOpen] = useState(false);
+ 
+   const logout = async () => {
++    // SeerrMobile: nothing kept to sign in again with
++    await forgetLogin();
+     const response = await axios.post(serverUrl + '/api/v1/auth/logout');
+ 
+     if (response.data?.status === 'ok') {
+diff --git a/components/Login/JellyfinLogin.tsx b/components/Login/JellyfinLogin.tsx
+index c6dd0de..4e85e11 100644
+--- a/components/Login/JellyfinLogin.tsx
++++ b/components/Login/JellyfinLogin.tsx
+@@ -7,6 +7,7 @@ import useServerUrl from '@app/hooks/useServerUrl';
+ import useSettings from '@app/hooks/useSettings';
+ import useToasts from '@app/hooks/useToasts';
+ import getSeerrMessages from '@app/utils/getSeerrMessages';
++import { rememberLogin } from '@app/utils/session';
+ import { ArrowLeftOnRectangle, QrCode } from '@nandorojo/heroicons/24/outline';
+ import { ExclamationTriangle } from '@nandorojo/heroicons/24/solid';
+ import { ApiErrorCode } from '@server/constants/error';
+@@ -78,6 +79,12 @@ const JellyfinLogin = ({ revalidate, serverType }: JellyfinLoginProps) => {
+               password: values.password,
+               email: values.username,
+             });
++            // SeerrMobile: to sign in again by itself when the session runs out
++            await rememberLogin(serverUrl, {
++              method: 'jellyfin',
++              username: values.username,
++              password: values.password,
++            });
+           } catch (e) {
+             let errorMessage = messages.loginerror;
+             switch (e?.response?.data?.message) {
+diff --git a/components/Login/LocalLogin.tsx b/components/Login/LocalLogin.tsx
+index b2a80b4..806f0d7 100644
+--- a/components/Login/LocalLogin.tsx
++++ b/components/Login/LocalLogin.tsx
+@@ -4,6 +4,7 @@ import useServerUrl from '@app/hooks/useServerUrl';
+ // import SensitiveInput from '@app/components/Common/SensitiveInput';
+ import useSettings from '@app/hooks/useSettings';
+ import getSeerrMessages from '@app/utils/getSeerrMessages';
++import { rememberLogin } from '@app/utils/session';
+ import { ArrowLeftOnRectangle } from '@nandorojo/heroicons/24/outline';
+ import { ExclamationTriangle } from '@nandorojo/heroicons/24/solid';
+ import { MediaServerType } from '@server/constants/server';
+@@ -58,6 +59,12 @@ const LocalLogin = ({ revalidate }: LocalLoginProps) => {
+             email: values.email,
+             password: values.password,
+           });
++          // SeerrMobile: to sign in again by itself when the session runs out
++          await rememberLogin(serverUrl, {
++            method: 'local',
++            email: values.email,
++            password: values.password,
++          });
+         } catch (e) {
+           setLoginError(
+             intl.formatMessage(
+diff --git a/components/Login/index.tsx b/components/Login/index.tsx
+index 4fe464d..7ae80fe 100644
+--- a/components/Login/index.tsx
++++ b/components/Login/index.tsx
+@@ -6,6 +6,7 @@ import Button from '@app/components/Common/Button';
+ import ImageFader from '@app/components/Common/ImageFader';
+ import useServerUrl from '@app/hooks/useServerUrl';
+ import getSeerrMessages from '@app/utils/getSeerrMessages';
++import { rememberLogin } from '@app/utils/session';
+ import SeerrIcon from '@seerr/public/android-chrome-512x512.png';
+ // import LanguagePicker from '@app/components/Layout/LanguagePicker';
+ import ThemedText from '@app/components/Common/ThemedText';
+@@ -65,6 +66,10 @@ const Login = () => {
+         });
+ 
+         if (response.data?.id) {
++          // SeerrMobile: Plex's token signs in again when the session runs out
++          if (authToken) {
++            await rememberLogin(serverUrl, { method: 'plex', authToken });
++          }
+           revalidateWithRedirect();
+         }
+       } catch (e) {
+diff --git a/components/UserProfile/ProfileHeader/index.tsx b/components/UserProfile/ProfileHeader/index.tsx
+index fed85b1..8c29ce1 100644
+--- a/components/UserProfile/ProfileHeader/index.tsx
++++ b/components/UserProfile/ProfileHeader/index.tsx
+@@ -5,6 +5,7 @@ import useServerUrl from '@app/hooks/useServerUrl';
+ import type { User as UserType } from '@app/hooks/useUser';
+ import { Permission, useUser } from '@app/hooks/useUser';
+ import getSeerrMessages from '@app/utils/getSeerrMessages';
++import { forgetLogin } from '@app/utils/session';
+ import { ArrowRightOnRectangle } from '@nandorojo/heroicons/24/outline';
+ import { Cog, User } from '@nandorojo/heroicons/24/solid';
+ import axios from 'axios';
+@@ -41,6 +42,8 @@ const ProfileHeader = ({ user, isSettingsPage }: ProfileHeaderProps) => {
+   }
+ 
+   const logout = async () => {
++    // SeerrMobile: nothing kept to sign in again with
++    await forgetLogin();
+     const response = await axios.post(serverUrl + '/api/v1/auth/logout');
+ 
+     if (response.data?.status === 'ok') {
+diff --git a/hooks/useUser.ts b/hooks/useUser.ts
+index 2eb1d60..b01b34d 100644
+--- a/hooks/useUser.ts
++++ b/hooks/useUser.ts
+@@ -1,8 +1,10 @@
+ import useServerUrl from '@app/hooks/useServerUrl';
++import { isSignedOutError, keepUser, lastUserFor } from '@app/utils/session';
+ import { UserType } from '@server/constants/user';
+ import type { PermissionCheckOptions } from '@server/lib/permissions';
+ import { hasPermission, Permission } from '@server/lib/permissions';
+ import type { NotificationAgentKey } from '@server/lib/settings';
++import { useEffect } from 'react';
+ import type { MutatorCallback } from 'swr';
+ import useSWR from 'swr';
+ 
+@@ -71,16 +73,29 @@ export const useUser = ({
+     }
+   );
+ 
++  // SeerrMobile: the signed-in user is kept, so that while the server can't be reached (or
++  // before it has answered) the app stays signed in. Only Seerr saying there is no session (once
++  // signing in again didn't work) or Sign Out (null) shows the sign-in screen.
++  useEffect(() => {
++    if (!id && data && serverUrl) keepUser(serverUrl, data);
++  }, [id, data, serverUrl]);
++  const user =
++    data !== undefined
++      ? data
++      : id || isSignedOutError(error)
++        ? undefined
++        : lastUserFor(serverUrl);
++
+   const checkPermission = (
+     permission: Permission | Permission[],
+     options?: PermissionCheckOptions
+   ): boolean => {
+-    return hasPermission(permission, data?.permissions ?? 0, options);
++    return hasPermission(permission, user?.permissions ?? 0, options);
+   };
+ 
+   return {
+-    user: data,
+-    loading: !data && !error,
++    user: user ?? undefined,
++    loading: !user && !error,
+     error,
+     hasPermission: checkPermission,
+     revalidate,
+diff --git a/utils/session.ts b/utils/session.ts
+new file mode 100644
+index 0000000..6cd4d2b
+--- /dev/null
++++ b/utils/session.ts
+@@ -0,0 +1,241 @@
++// SeerrMobile: staying signed in.
++//
++// Seerr's session lasts 30 days from sign-in (its cookie isn't renewed while the app is used), so
++// the app used to show the sign-in screen once a month, and whenever the server couldn't be
++// reached as it started. The way the user signed in is now kept in the phone's secure storage
++// (Keychain on iPhone, Keystore on Android) and used again, without a word, when Seerr says the
++// session is gone. Only Sign Out forgets it. The last user and the server's public settings are
++// kept too, so the app opens signed in while the server can't be reached.
++import type { User } from '@app/hooks/useUser';
++import AsyncStorage from '@react-native-async-storage/async-storage';
++import type { PublicSettingsResponse } from '@server/interfaces/api/settingsInterfaces';
++import axios, { type AxiosRequestConfig, isAxiosError } from 'axios';
++import * as SecureStore from 'expo-secure-store';
++
++export type SavedLogin =
++  | { method: 'local'; email: string; password: string }
++  | { method: 'jellyfin'; username: string; password: string }
++  | { method: 'plex'; authToken: string };
++
++type StoredLogin = SavedLogin & { serverUrl: string };
++
++const LOGIN_KEY = 'seerr-login';
++const USER_KEY = 'seerr-last-user';
++const SETTINGS_KEY = 'seerr-last-settings';
++
++const sameServer = (a: string, b: string) =>
++  a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
++
++const secureOptions: SecureStore.SecureStoreOptions = {
++  // Readable in the background too, once the phone has been unlocked after starting
++  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
++};
++
++let login: StoredLogin | null = null;
++let loginLoaded = false;
++
++async function loadLogin(): Promise<StoredLogin | null> {
++  if (!loginLoaded) {
++    try {
++      const text = await SecureStore.getItemAsync(LOGIN_KEY, secureOptions);
++      login = text ? (JSON.parse(text) as StoredLogin) : null;
++    } catch {
++      login = null;
++    }
++    loginLoaded = true;
++  }
++  return login;
++}
++
++/** After a successful sign-in: how to sign in again on this server. */
++export async function rememberLogin(
++  serverUrl: string,
++  saved: SavedLogin
++): Promise<void> {
++  login = { ...saved, serverUrl };
++  loginLoaded = true;
++  try {
++    await SecureStore.setItemAsync(
++      LOGIN_KEY,
++      JSON.stringify(login),
++      secureOptions
++    );
++  } catch {
++    // kept for this run of the app only
++  }
++}
++
++/** Sign Out: nothing is kept, and nothing signs in again by itself. */
++export async function forgetLogin(): Promise<void> {
++  login = null;
++  loginLoaded = true;
++  lastUser = null;
++  try {
++    await SecureStore.deleteItemAsync(LOGIN_KEY, secureOptions);
++  } catch {
++    /* empty */
++  }
++  await AsyncStorage.removeItem(USER_KEY).catch(() => undefined);
++}
++
++// ---- the last user and settings, for starting while the server can't be reached ----
++
++let lastUser: { serverUrl: string; user: User } | null = null;
++
++/** Loads the last user, and gives the last settings of serverUrl's server. */
++export async function loadLastSession(
++  serverUrl: string | null
++): Promise<PublicSettingsResponse | undefined> {
++  try {
++    const [user, settings] = await Promise.all([
++      AsyncStorage.getItem(USER_KEY),
++      AsyncStorage.getItem(SETTINGS_KEY),
++    ]);
++    lastUser = user ? JSON.parse(user) : null;
++    const kept = settings
++      ? (JSON.parse(settings) as {
++          serverUrl: string;
++          settings: PublicSettingsResponse;
++        })
++      : null;
++    return serverUrl && kept?.serverUrl && sameServer(kept.serverUrl, serverUrl)
++      ? kept.settings
++      : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++export function lastUserFor(serverUrl: string): User | undefined {
++  return lastUser && sameServer(lastUser.serverUrl, serverUrl)
++    ? lastUser.user
++    : undefined;
++}
++
++export function keepUser(serverUrl: string, user: User): void {
++  if (
++    lastUser &&
++    sameServer(lastUser.serverUrl, serverUrl) &&
++    JSON.stringify(lastUser.user) === JSON.stringify(user)
++  ) {
++    return;
++  }
++  lastUser = { serverUrl, user };
++  AsyncStorage.setItem(USER_KEY, JSON.stringify(lastUser)).catch(
++    () => undefined
++  );
++}
++
++export function keepSettings(
++  serverUrl: string,
++  settings: PublicSettingsResponse
++): void {
++  AsyncStorage.setItem(
++    SETTINGS_KEY,
++    JSON.stringify({ serverUrl, settings })
++  ).catch(() => undefined);
++}
++
++/** True when Seerr answered that there is no session (not a network error). */
++export function isSignedOutError(error: unknown): boolean {
++  return isAxiosError(error) && error.response?.status === 403;
++}
++
++// ---- signing in again ----
++
++let signingIn: Promise<boolean> | null = null;
++
++/** Signs in again the way the user last did, once at a time. True when it worked. */
++export function signInAgain(serverUrl: string): Promise<boolean> {
++  if (!signingIn) {
++    signingIn = (async () => {
++      const saved = await loadLogin();
++      if (!saved || !sameServer(saved.serverUrl, serverUrl)) return false;
++      const base = serverUrl.replace(/\/+$/, '');
++      const config: AxiosRequestConfig & { _seerrMobileRetry?: boolean } = {
++        _seerrMobileRetry: true,
++      };
++      try {
++        if (saved.method === 'local') {
++          await axios.post(
++            `${base}/api/v1/auth/local`,
++            { email: saved.email, password: saved.password },
++            config
++          );
++        } else if (saved.method === 'jellyfin') {
++          await axios.post(
++            `${base}/api/v1/auth/jellyfin`,
++            {
++              username: saved.username,
++              password: saved.password,
++              email: saved.username,
++            },
++            config
++          );
++        } else {
++          await axios.post(
++            `${base}/api/v1/auth/plex`,
++            { authToken: saved.authToken },
++            config
++          );
++        }
++        return true;
++      } catch (e) {
++        // Turned down (the password changed, the account went): forget it. A network error, a
++        // server error or too many tries keeps it for the next try.
++        const status = isAxiosError(e) ? e.response?.status : undefined;
++        if (status && (status === 401 || status === 403)) {
++          await forgetLogin();
++        }
++        return false;
++      }
++    })().finally(() => {
++      signingIn = null;
++    });
++  }
++  return signingIn;
++}
++
++type RetryConfig = AxiosRequestConfig & { _seerrMobileRetry?: boolean };
++
++/**
++ * Seerr answers 403 both without a session and when a signed-in user lacks a permission. On a
++ * 403 from its API, the app asks whether it still has a session; only if not does it sign in
++ * again, then sends the request once more.
++ */
++export function installSessionInterceptor(getServerUrl: () => string): void {
++  axios.interceptors.response.use(undefined, async (error) => {
++    const config = error?.config as RetryConfig | undefined;
++    const serverUrl = getServerUrl();
++    if (
++      !serverUrl ||
++      !config?.url ||
++      config._seerrMobileRetry ||
++      !isSignedOutError(error)
++    ) {
++      throw error;
++    }
++    const base = serverUrl.replace(/\/+$/, '');
++    const isMe = config.url.startsWith(`${base}/api/v1/auth/me`);
++    // Sign-in, sign-out and the rest of /auth answer for themselves
++    if (
++      !config.url.startsWith(`${base}/api/v1/`) ||
++      (config.url.startsWith(`${base}/api/v1/auth/`) && !isMe)
++    ) {
++      throw error;
++    }
++    if (!isMe) {
++      // A permission the user doesn't have, or no session?
++      try {
++        await axios.get(`${base}/api/v1/auth/me`, {
++          _seerrMobileRetry: true,
++        } as RetryConfig);
++        throw error; // signed in: the 403 stands
++      } catch (probe) {
++        if (probe === error || !isSignedOutError(probe)) throw error;
++      }
++    }
++    if (!(await signInAgain(serverUrl))) throw error;
++    return axios.request({ ...config, _seerrMobileRetry: true } as RetryConfig);
++  });
++}

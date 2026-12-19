@@ -25,5 +25,6 @@ git -c user.name=SeerrMobile -c user.email=seerrmobile@users.noreply.github.com 
 
 echo "Dependencies"
 npm ci --no-audit --no-fund
-# What the patches use that the original doesn't have: opening the APK in Android's installer
-npx expo install expo-intent-launcher
+# What the patches use that the original doesn't have: opening the APK in Android's installer, and
+# the phone's secure storage for signing in again
+npx expo install expo-intent-launcher expo-secure-store
