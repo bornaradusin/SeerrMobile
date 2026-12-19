@@ -5,6 +5,7 @@ Subject: [PATCH] Staying signed in
 
 Seerr's session lasts 30 days from sign-in, so the app showed the sign-in screen once a month, and also whenever the server couldn't be reached as it started (no user and no server settings). The way the user signed in (email and password, Jellyfin or Emby user and password, or Plex's token) is now kept in the phone's secure storage (Keychain, Keystore) and used again, without a word, when Seerr says the session is gone; a request turned down for that is sent again afterwards. A 403 for a permission the user lacks is told apart by asking /auth/me first. Only Sign Out forgets it, and a password Seerr turns down. The last user and the server's public settings are kept, so the app opens signed in while the server can't be reached. Jellyfin Quick Connect leaves nothing to sign in again with.
 ---
+ app.config.js                                 |  10 +-
  app/_layout.tsx                               |  33 ++-
  components/Layout/UserDropdown/index.tsx      |   5 +-
  components/Login/JellyfinLogin.tsx            |   7 +
@@ -13,9 +14,37 @@ Seerr's session lasts 30 days from sign-in, so the app showed the sign-in screen
  .../UserProfile/ProfileHeader/index.tsx       |   3 +
  hooks/useUser.ts                              |  21 +-
  utils/session.ts                              | 241 ++++++++++++++++++
- 8 files changed, 310 insertions(+), 12 deletions(-)
+ 9 files changed, 318 insertions(+), 14 deletions(-)
  create mode 100644 utils/session.ts
 
+diff --git a/app.config.js b/app.config.js
+index 8371984..f3edf7e 100644
+--- a/app.config.js
++++ b/app.config.js
+@@ -17,7 +17,8 @@ module.exports = ({ config }) => {
+ 
+   const plugins = (config.plugins ?? []).filter(
+     // registers the original's package with Google Play, not this one
+-    (plugin) => (Array.isArray(plugin) ? plugin[0] : plugin) !== 'expo-adi-registration'
++    (plugin) =>
++      (Array.isArray(plugin) ? plugin[0] : plugin) !== 'expo-adi-registration'
+   );
+ 
+   return {
+@@ -47,7 +48,12 @@ module.exports = ({ config }) => {
+         'android.permission.REQUEST_INSTALL_PACKAGES',
+       ],
+     },
+-    plugins: [...plugins, './plugins/withSeerrMobileBuild'],
++    // expo-secure-store: the sign-in kept for signing in again (Keychain, Keystore)
++    plugins: [
++      ...plugins,
++      'expo-secure-store',
++      './plugins/withSeerrMobileBuild',
++    ],
+     extra: {
+       ...config.extra,
+       eas: undefined,
 diff --git a/app/_layout.tsx b/app/_layout.tsx
 index f579957..dbc9ee4 100644
 --- a/app/_layout.tsx
@@ -508,3 +537,6 @@ index 0000000..6cd4d2b
 +    return axios.request({ ...config, _seerrMobileRetry: true } as RetryConfig);
 +  });
 +}
+-- 
+2.56.1.windows.1
+
