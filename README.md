@@ -7,6 +7,7 @@ Jellyfin, Plex and Emby.
 SeerrMobile follows the original: every day it checks for a new release of the original app, builds
 it with SeerrMobile's changes and releases it here. It installs next to the official app (its own
 app ID), and updates itself.
+
 <p align="right">
   <a href="https://www.buymeacoffee.com/bornaradusin">
     <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" width="140">
